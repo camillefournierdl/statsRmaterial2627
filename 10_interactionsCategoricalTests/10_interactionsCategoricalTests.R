@@ -171,6 +171,27 @@ predict(m_int, newdata = two_people, interval = "confidence")
 # ?> try lifeSat ~ income + female + income:female + goodHealth + age: does the effect of income differ between men and women?
 #    draw the predicted values for female = 0 and female = 1 to check
 
+# --- a CONTINUOUS moderator: does the income effect depend on age? ---
+m_age <- lm(lifeSat ~ income + age + income:age + goodHealth + female, data = ess)
+summary(m_age)
+
+# age has too many values for one line each: we pick 3 typical ones, low / mid / high
+ages <- quantile(ess$age, c(0.05, 0.5, 0.95)) # 5% are younger than the 1st, 50% than the 2nd, 95% than the 3rd
+ages
+
+scenarios_age <- expand_grid(income = 1:10, age = ages, goodHealth = mean(ess$goodHealth), female = 1)
+scenarios_age <- bind_cols(scenarios_age, as_tibble(predict(m_age, newdata = scenarios_age, interval = "confidence")))
+scenarios_age$ageGroup <- factor(scenarios_age$age, labels = c("low (5%)", "mid (50%)", "high (95%)"))
+
+ggplot(scenarios_age, aes(x = income, y = fit, colour = ageGroup, fill = ageGroup)) +
+  geom_ribbon(aes(ymin = lwr, ymax = upr), alpha = 0.2, colour = NA) +
+  geom_line(linewidth = 1) +
+  scale_x_continuous(breaks = 1:10) +
+  labs(y = "predicted life satisfaction (0-10)", colour = "age", fill = "age",
+       subtitle = "model WITH income x age interaction (women, mean health)") +
+  theme_minimal()
+# ?> does income matter more for the young or for the old?
+
 
 ##### ------- part 4: chi-squared test: does a distribution match what we expect? ------- #####
 
