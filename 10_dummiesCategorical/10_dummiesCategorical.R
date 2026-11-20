@@ -1,16 +1,15 @@
-# Dummies, Categorical Predictors & Model Selection --------------------------------------------
+# Dummies & Categorical Variables -------------------------------------------------------------
 
 ##### ------- learnings today ------- #####
 # - Dummy variables (0/1): what their coefficient means (a difference between two group means)
 # - Categorical predictors with more than 2 groups: dummies, the reference category, relevel()
 # - Does a categorical variable matter overall? anova(), and which groups differ? Tukey pairwise tests
-# - Model selection: adjusted R-squared, AIC/BIC, and the F-test for nested models
-# - Presenting several model specifications in one table (stargazer, with AIC/BIC)
+# - Chi-squared tests: does a distribution match what we expect? are two categorical variables related?
+# - Kendall's tau: a correlation for ordinal variables (survey scales)
 
 ##### ------- setup ------- #####
 
 library(tidyverse)
-library(stargazer) # regression tables
 library(emmeans)   # group means from a model + Tukey tests (install.packages("emmeans") if needed)
 
 set.seed(123) # reproducibility
@@ -55,12 +54,23 @@ lm(Petal.Width ~ Species_refVirg, data = iris)                     # now the dif
 anova(m_species)   # one F-test: does Species matter at all?
 emm_species <- emmeans(m_species, ~ Species) # the mean of each group, according to the model
 pairs(emm_species, adjust = "tukey")          # which groups differ from each other?
-AIC(m_species)     # a measure of model quality: smaller is better (part 5)
+
+# chi-squared test: are two categorical variables related? (on a table of counts)
+# Titanic (built into R): did the passenger class change the chances of surviving the sinking?
+# Titanic counts people by class, sex, age and survival: margin.table() keeps only class (1) and survival (4)
+titanic_table <- margin.table(Titanic, c(1, 4))
+titanic_table
+chisq.test(titanic_table)
+
+# Kendall's tau: correlation between two ordinal variables
+# infert (built into R): 248 women from a medical study, education (3 groups) and number of children (1-6)
+# as.numeric() turns the ordered groups "0-5yrs" < "6-11yrs" < "12+ yrs" into 1, 2, 3
+cor.test(as.numeric(infert$education), infert$parity, method = "kendall", exact = FALSE) # exact = FALSE: many ties (equal values)
 
 
 ##### ------- part 1: a dummy variable ------- #####
 
-# a dummy is a variable that is 0 or 1: here 1 = female, 0 = male
+# a dummy is a variable that is 0 or 1: here 1 = female, 0 = male (we used it last week, now we look closely)
 ess <- ess %>% mutate(female = ifelse(gender == 2, 1, 0))
 table(ess$gender, ess$female) # always check your recoding!
 
@@ -110,7 +120,7 @@ summary(m_edu)
 # - edu3tertiary: difference in lifeSat between tertiary and lower secondary educated people,
 #   holding income, health, age and gender constant
 # ?> why is there no coefficient for "lower secondary"? (hint: what would a 3rd dummy add?)
-# ?> compare the female coefficient here with the one in part 1: does it change? why? (think of last week)
+# ?> compare the female coefficient here with the one in part 1: does it change? why? (think of week 8)
 
 # changing the reference category
 ess <- ess %>% mutate(edu3_refTert = relevel(edu3, ref = "tertiary"))
@@ -130,6 +140,9 @@ summary(m_edu_refTert)
 # anova() gives ONE test per variable: H0 = "all education groups have the same lifeSat (given the other predictors)"
 anova(m_edu)
 # >> look at the edu3 row: Df = 2 (2 dummies), and its p-value
+# the same test as last week's F-test for nested models: does adding the 2 education dummies help?
+m_noEdu <- lm(lifeSat ~ income + goodHealth + age + female, data = ess)
+anova(m_noEdu, m_edu) # ?> compare its p-value with the edu3 row above
 
 # but which groups differ? we compare all pairs of groups, with a Tukey correction
 # (many tests = more chances of a false positive, the Tukey correction accounts for that)
@@ -182,59 +195,74 @@ pairs(emm_survey, adjust = "tukey")
 # ?> is life satisfaction different between the two countries? between the two rounds within a country?
 
 
-##### ------- part 5: model selection: which model is "better"? ------- #####
+##### ------- part 5: chi-squared test: does a distribution match what we expect? ------- #####
 
-# back to the Swiss data. We build models step by step, all on the SAME data (same N!)
-m_base     <- lm(lifeSat ~ income + goodHealth, data = ess)
-m_controls <- lm(lifeSat ~ income + goodHealth + age + female, data = ess)
-m_full     <- lm(lifeSat ~ income + goodHealth + age + female + edu3, data = ess) # = m_edu
+# number of students showing up in class on each weekday. H0: all days are equally popular (20% each)
+observedCounts <- c(23, 16, 14, 19, 28)
+uniformProbabilities <- c(0.20, 0.20, 0.20, 0.20, 0.20)
+expectedCounts <- uniformProbabilities * sum(observedCounts) # what we would see on average under H0
 
-# we also add a variable that is pure noise (it has nothing to do with life satisfaction)
-ess$noise <- rnorm(nrow(ess))
-m_noise <- lm(lifeSat ~ income + goodHealth + age + female + edu3 + noise, data = ess)
+# look first: observed vs expected counts (in long format for ggplot: one row per day and type)
+days <- c("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
+attendance <- data.frame(day = factor(rep(days, 2), levels = days),
+                         count = c(observedCounts, expectedCounts),
+                         type = rep(c("observed", "expected"), each = 5))
 
-# --- (a) R-squared vs adjusted R-squared (reminder from last week) ---
-# >> guess first: does R-squared go up when we add the noise? and adjusted R-squared?
-summary(m_full)$r.squared
-summary(m_noise)$r.squared
-summary(m_full)$adj.r.squared
-summary(m_noise)$adj.r.squared
+ggplot(attendance, aes(x = day, y = count, fill = type)) +
+  geom_col(position = "dodge") +
+  theme_minimal()
 
-# --- (b) AIC and BIC ---
-# both measure how well the model fits, with a penalty for each extra predictor: SMALLER is better
-# BIC penalises extra predictors more than AIC (it prefers simpler models)
-AIC(m_base, m_controls, m_full, m_noise)
-BIC(m_base, m_controls, m_full, m_noise)
-# ?> which model does AIC choose? and BIC? do they agree?
-# careful: AIC/BIC can only compare models fitted on the same data (same N, same y)
-
-# --- (c) F-test for nested models ---
-# "nested" = the bigger model contains all the predictors of the smaller one
-# H0: the extra predictors add nothing (all their coefficients are 0)
-anova(m_controls, m_full) # do the 2 education dummies improve the model?
-anova(m_full, m_noise)    # does the noise improve the model?
-# ?> compare the p-value of anova(m_controls, m_full) with the edu3 row of anova(m_edu) in part 3
-
-# >> model selection is a tool, not a rule: keep the variables your research question needs
-#    (e.g. important controls), even if they don't "improve" AIC
+# >> guess first: are these differences big enough to reject H0?
+chisq.test(x = observedCounts, p = uniformProbabilities)
+# the statistic adds up (observed - expected)^2 / expected over all days: big gaps -> big X-squared -> small p
 
 
-##### ------- part 6: presenting the specifications in one table ------- #####
+##### ------- part 6: chi-squared test: are two categorical variables related? ------- #####
 
-stargazer(m_base, m_controls, m_full,
-          type = "text",
-          keep.stat = c("n", "adj.rsq", "aic", "bic"),
-          dep.var.labels = "Life satisfaction (0-10)")
-# ?> follow the income and goodHealth coefficients across the 3 columns: are they stable?
-#    (stable coefficients across specifications = more confidence in your result: a "robustness check")
+# did men and women vote at the same rate in the last Swiss national election?
+vote_data <- ESS9_CH %>%
+  select(gndr, vote) %>%
+  filter(gndr <= 2, vote <= 2) %>%   # vote: 1 = yes, 2 = no (3 = not eligible, 7/8/9 = missing)
+  mutate(gender = ifelse(gndr == 1, "male", "female"),
+         voted  = ifelse(vote == 1, "yes", "no"))
 
-# same table with 95% confidence intervals instead of standard errors
-stargazer(m_base, m_controls, m_full,
-          type = "text",
-          ci = TRUE, ci.level = 0.95,
-          keep.stat = c("n", "adj.rsq", "aic", "bic"),
-          dep.var.labels = "Life satisfaction (0-10)")
-# (to save the table for a report: type = "latex" or "html" and out = "file", as last week)
+# look first: share of voters among men and women
+ggplot(vote_data, aes(x = gender, fill = voted)) +
+  geom_bar(position = "fill") +
+  labs(y = "share") +
+  theme_minimal()
+
+vote_table <- table(vote_data$gender, vote_data$voted)
+vote_table
+# H0: voting is independent of gender (the same share of voters in both groups)
+# >> guess first: will the test be significant?
+vote_test <- chisq.test(vote_table)
+vote_test
+vote_test$expected  # counts we would expect if H0 were true
+vote_test$residuals # (observed - expected) / sqrt(expected): which cells are far from H0, and in which direction?
+# ?> who votes more, men or women? is the difference large in percentage points? (prop.table(vote_table, 1))
+
+
+##### ------- part 7: Kendall's tau: correlation for ordinal variables ------- #####
+
+# "Does the political system allow people like you to have a say?" (psppipla, 1 = not at all ... 5 = a great deal)
+# "How interested are you in politics?" (polintr, 1 = very ... 4 = not at all -> we reverse it)
+pol_data <- ESS9_CH %>%
+  select(psppipla, polintr) %>%
+  filter(psppipla <= 5, polintr <= 4) %>%
+  mutate(interest = 5 - polintr)     # now 1 = not at all ... 4 = very interested
+
+# look first: with only a few answer categories, a scatterplot is useless (all points overlap):
+# geom_count() draws bigger points where there are more people
+ggplot(pol_data, aes(x = interest, y = psppipla)) +
+  geom_count() +
+  theme_minimal()
+
+# >> guess first: positive or negative association?
+cor.test(pol_data$interest, pol_data$psppipla, method = "kendall", exact = FALSE)
+# Kendall's tau only uses the ORDER of the answers (is person A higher than person B on both?),
+# not the distances between them: no need to assume that the step from 1 to 2 equals the step from 4 to 5
+cor.test(pol_data$interest, pol_data$psppipla, method = "pearson") # compare with Pearson's r
 
 
 ##### ------- exercice (your turn) ------- #####
@@ -245,16 +273,15 @@ stargazer(m_base, m_controls, m_full,
 
 # 2. Look first: a boxplot of your outcome by your new category
 
-# 3. Fit 3 specifications (from simple to more controls), on the same data
-spec1 <- lm(___ ~ ___, data = my_data)
-spec2 <- lm(___ ~ ___ + ___, data = my_data)
-spec3 <- lm(___ ~ ___ + ___ + my_category, data = my_data)
+# 3. Fit a model with your category and a few controls
+my_model <- lm(___ ~ ___ + ___ + my_category, data = my_data)
+summary(my_model)
 
 # 4. Does your category matter overall? Which groups differ?
-anova(___)
-pairs(emmeans(___, ~ my_category), adjust = "tukey")
+anova(my_model)
+pairs(emmeans(my_model, ~ my_category), adjust = "tukey")
 
-# 5. Compare the specifications: AIC/BIC and a stargazer table
-AIC(___, ___, ___)
-stargazer(___, ___, ___, type = "text", keep.stat = c("n", "adj.rsq", "aic", "bic"))
-# Which model would you report, and why? Are your main coefficients stable across specifications?
+# 5. A chi-squared test between two categorical variables of your project (bar chart first!)
+ggplot(my_data, aes(x = ___, fill = ___)) +
+  geom_bar(position = "fill")
+chisq.test(table(my_data$___, my_data$___))

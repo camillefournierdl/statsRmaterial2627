@@ -1,16 +1,17 @@
-# Interactions, Predicted Values & Tests for Categorical Data ---------------------------------
+# Interactions, Predicted Values & Model Selection --------------------------------------------
 
 ##### ------- learnings today ------- #####
 # - Interactions, lm(y ~ x + z + x:z): when the effect of x depends on z (non-parallel lines)
 # - Predicted values with predict(): turning coefficients into concrete scenarios (with a CI)
 # - Visualising a model with and without an interaction using predicted values
-# - Chi-squared tests: does a distribution match what we expect? are two categorical variables related?
-# - Kendall's tau: a correlation for ordinal variables (survey scales)
+# - Model selection: adjusted R-squared, AIC/BIC, and the F-test for nested models
+# - Presenting several model specifications in one table (stargazer, with AIC/BIC)
 
 
 ##### ------- setup ------- #####
 
 library(tidyverse)
+library(stargazer) # regression tables
 
 set.seed(123) # reproducibility
 
@@ -30,7 +31,7 @@ ess <- ESS9_CH %>%
          gender = gndr) %>%   # 1 = male, 2 = female
   filter(lifeSat <= 10, income <= 10, health <= 5, age < 999, gender <= 2) %>%
   mutate(goodHealth = 6 - health,              # 1 = very bad ... 5 = very good
-         female = ifelse(gender == 2, 1, 0)) %>% # dummy, as last week
+         female = ifelse(gender == 2, 1, 0)) %>% # dummy: 1 = female, 0 = male (more next week)
   filter(goodHealth >= 2)                      # only 4 people with very bad health (1): we drop them
 
 
@@ -54,17 +55,11 @@ new_pig <- data.frame(dose = 1.5, supp = "VC")
 predict(m_tooth, newdata = new_pig)
 predict(m_tooth, newdata = new_pig, interval = "confidence") # with a 95% CI
 
-# chi-squared test: are two categorical variables related? (on a table of counts)
-# Titanic (built into R): did the passenger class change the chances of surviving the sinking?
-# Titanic counts people by class, sex, age and survival: margin.table() keeps only class (1) and survival (4)
-titanic_table <- margin.table(Titanic, c(1, 4))
-titanic_table
-chisq.test(titanic_table)
-
-# Kendall's tau: correlation between two ordinal variables
-# infert (built into R): 248 women from a medical study, education (3 groups) and number of children (1-6)
-# as.numeric() turns the ordered groups "0-5yrs" < "6-11yrs" < "12+ yrs" into 1, 2, 3
-cor.test(as.numeric(infert$education), infert$parity, method = "kendall", exact = FALSE) # exact = FALSE: many ties (equal values)
+# is the interaction worth it? compare with the same model WITHOUT the interaction
+m_tooth_add <- lm(len ~ dose + supp, data = ToothGrowth)
+AIC(m_tooth_add, m_tooth)   # model quality, with a penalty per coefficient: smaller is better (part 4)
+anova(m_tooth_add, m_tooth) # F-test: does the interaction improve the model?
+stargazer(m_tooth_add, m_tooth, type = "text") # both models side by side (part 5)
 
 
 ##### ------- part 1: what is an interaction? income, health and life satisfaction ------- #####
@@ -100,9 +95,8 @@ b_int["income"] + b_int["income:goodHealth"] * 5 # effect of one income decile i
 # ?> compare with the single income slope of m_add: is it closer to the bad- or the good-health slope? why?
 #    (hint: table(ess$goodHealth))
 
-# is the model with the interaction better? (tools from last week)
-AIC(m_add, m_int)
-# anova(m_add, m_int)
+# is the interaction worth it? the p-value of income:goodHealth tests it
+# (part 4: more tools to compare models, like AIC)
 
 
 ##### ------- part 2: predicted values, the model WITHOUT interaction ------- #####
@@ -193,74 +187,58 @@ ggplot(scenarios_age, aes(x = income, y = fit, colour = ageGroup, fill = ageGrou
 # ?> does income matter more for the young or for the old?
 
 
-##### ------- part 4: chi-squared test: does a distribution match what we expect? ------- #####
+##### ------- part 4: model selection: which model is "better"? ------- #####
 
-# number of students showing up in class on each weekday. H0: all days are equally popular (20% each)
-observedCounts <- c(23, 16, 14, 19, 28)
-uniformProbabilities <- c(0.20, 0.20, 0.20, 0.20, 0.20)
-expectedCounts <- uniformProbabilities * sum(observedCounts) # what we would see on average under H0
+# we now have 3 models, all fitted on the SAME data (same N!):
+# m_add (no interaction), m_int (income x health), m_age (income x age)
+# we also add a variable that is pure noise (it has nothing to do with life satisfaction)
+ess$noise <- rnorm(nrow(ess))
+m_noise <- lm(lifeSat ~ income + goodHealth + income:goodHealth + age + female + noise, data = ess)
 
-# look first: observed vs expected counts (in long format for ggplot: one row per day and type)
-days <- c("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
-attendance <- data.frame(day = factor(rep(days, 2), levels = days),
-                         count = c(observedCounts, expectedCounts),
-                         type = rep(c("observed", "expected"), each = 5))
+# --- (a) R-squared vs adjusted R-squared (reminder from week 8) ---
+# >> guess first: does R-squared go up when we add the noise? and adjusted R-squared?
+summary(m_int)$r.squared
+summary(m_noise)$r.squared
+summary(m_int)$adj.r.squared
+summary(m_noise)$adj.r.squared
 
-ggplot(attendance, aes(x = day, y = count, fill = type)) +
-  geom_col(position = "dodge") +
-  theme_minimal()
+# --- (b) AIC and BIC ---
+# both measure how well the model fits, with a penalty for each extra predictor: SMALLER is better
+# BIC penalises extra predictors more than AIC (it prefers simpler models)
+AIC(m_add, m_int, m_age, m_noise)
+BIC(m_add, m_int, m_age, m_noise)
+# ?> which model does AIC choose? and BIC? do they agree?
+# careful: AIC/BIC can only compare models fitted on the same data (same N, same y)
 
-# >> guess first: are these differences big enough to reject H0?
-chisq.test(x = observedCounts, p = uniformProbabilities)
-# the statistic adds up (observed - expected)^2 / expected over all days: big gaps -> big X-squared -> small p
+# --- (c) F-test for nested models ---
+# "nested" = the bigger model contains all the predictors of the smaller one
+# H0: the extra predictors add nothing (all their coefficients are 0)
+anova(m_add, m_int)   # does the income x health interaction improve the model?
+anova(m_int, m_noise) # does the noise improve the model?
+# ?> compare the p-value of anova(m_add, m_int) with the p-value of income:goodHealth in summary(m_int)
+#    (only 1 extra coefficient: the two tests give the same answer)
 
-
-##### ------- part 5: chi-squared test: are two categorical variables related? ------- #####
-
-# did men and women vote at the same rate in the last Swiss national election?
-vote_data <- ESS9_CH %>%
-  select(gndr, vote) %>%
-  filter(gndr <= 2, vote <= 2) %>%   # vote: 1 = yes, 2 = no (3 = not eligible, 7/8/9 = missing)
-  mutate(gender = ifelse(gndr == 1, "male", "female"),
-         voted  = ifelse(vote == 1, "yes", "no"))
-
-# look first: share of voters among men and women
-ggplot(vote_data, aes(x = gender, fill = voted)) +
-  geom_bar(position = "fill") +
-  labs(y = "share") +
-  theme_minimal()
-
-vote_table <- table(vote_data$gender, vote_data$voted)
-vote_table
-# H0: voting is independent of gender (the same share of voters in both groups)
-# >> guess first: will the test be significant?
-vote_test <- chisq.test(vote_table)
-vote_test
-vote_test$expected  # counts we would expect if H0 were true
-vote_test$residuals # (observed - expected) / sqrt(expected): which cells are far from H0, and in which direction?
-# ?> who votes more, men or women? is the difference large in percentage points? (prop.table(vote_table, 1))
+# >> model selection is a tool, not a rule: keep the variables your research question needs
+#    (e.g. important controls), even if they don't "improve" AIC
 
 
-##### ------- part 6: Kendall's tau: correlation for ordinal variables ------- #####
+##### ------- part 5: presenting the specifications in one table ------- #####
 
-# "Does the political system allow people like you to have a say?" (psppipla, 1 = not at all ... 5 = a great deal)
-# "How interested are you in politics?" (polintr, 1 = very ... 4 = not at all -> we reverse it)
-pol_data <- ESS9_CH %>%
-  select(psppipla, polintr) %>%
-  filter(psppipla <= 5, polintr <= 4) %>%
-  mutate(interest = 5 - polintr)     # now 1 = not at all ... 4 = very interested
+stargazer(m_add, m_int, m_age,
+          type = "text",
+          keep.stat = c("n", "adj.rsq", "aic", "bic"),
+          dep.var.labels = "Life satisfaction (0-10)")
+# ?> follow the age and female coefficients across the 3 columns: are they stable?
+#    (stable coefficients across specifications = more confidence in your result: a "robustness check")
+# ?> the income coefficient changes a lot between columns: why? (hint: part 1, income alone means "when goodHealth = 0")
 
-# look first: with only a few answer categories, a scatterplot is useless (all points overlap):
-# geom_count() draws bigger points where there are more people
-ggplot(pol_data, aes(x = interest, y = psppipla)) +
-  geom_count() +
-  theme_minimal()
-
-# >> guess first: positive or negative association?
-cor.test(pol_data$interest, pol_data$psppipla, method = "kendall", exact = FALSE)
-# Kendall's tau only uses the ORDER of the answers (is person A higher than person B on both?),
-# not the distances between them: no need to assume that the step from 1 to 2 equals the step from 4 to 5
-cor.test(pol_data$interest, pol_data$psppipla, method = "pearson") # compare with Pearson's r
+# same table with 95% confidence intervals instead of standard errors
+stargazer(m_add, m_int, m_age,
+          type = "text",
+          ci = TRUE, ci.level = 0.95,
+          keep.stat = c("n", "adj.rsq", "aic", "bic"),
+          dep.var.labels = "Life satisfaction (0-10)")
+# (to save the table for a report: type = "latex" or "html" and out = "file", as in week 8)
 
 
 ##### ------- exercice (your turn) ------- #####
@@ -284,8 +262,8 @@ my_scenarios <- bind_cols(my_scenarios, as_tibble(predict(my_model, newdata = my
 ggplot(my_scenarios, aes(x = ___, y = fit, colour = factor(___))) +
   geom_line()
 
-# 3. A chi-squared test between two categorical variables of your project (bar chart first!)
-ggplot(my_data, aes(x = ___, fill = ___)) +
-  geom_bar(position = "fill")
-chisq.test(table(my_data$___, my_data$___))
-# How would you write these results in one sentence each for a policy report?
+# 3. Is the interaction worth it? Compare with the same model without it
+my_model_add <- lm(___ ~ ___ + ___ + ___, data = my_data)
+AIC(my_model_add, my_model)
+stargazer(my_model_add, my_model, type = "text", keep.stat = c("n", "adj.rsq", "aic", "bic"))
+# Which model would you report, and why? How would you write the result in one sentence for a policy report?
