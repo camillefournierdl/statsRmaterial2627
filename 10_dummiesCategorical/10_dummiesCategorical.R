@@ -3,6 +3,7 @@
 ##### ------- learnings today ------- #####
 # - Dummy variables (0/1): what their coefficient means (a difference between two group means)
 # - Categorical predictors with more than 2 groups: dummies, the reference category, relevel()
+# - Standardizing predictors before modeling: comparing effects measured in different units
 # - Does a categorical variable matter overall? anova(), and which groups differ? Tukey pairwise tests
 # - Chi-squared tests: does a distribution match what we expect? are two categorical variables related?
 # - Kendall's tau: a correlation for ordinal variables (survey scales)
@@ -134,7 +135,66 @@ summary(m_edu_refTert)
 # ?> why not simply put eduLevel (1-7) in the model as a number? what would we assume about each step?
 
 
-##### ------- part 3: does education matter overall? which groups differ? ------- #####
+##### ------- part 3: standardizing before modeling: which predictor matters most? ------- #####
+
+# in m_edu, income is in deciles (1-10), goodHealth in steps (1-5), age in years (15-90+):
+# "+1 unit" means something very different for each, so we can't compare their coefficients directly
+# >> guess first: from summary(m_edu), which of income, goodHealth and age has the strongest effect?
+
+# standardizing = (x - mean) / sd: the new variable has mean 0 and sd 1, and "+1" now means "+1 standard deviation"
+ess <- ess %>%
+  mutate(income_z     = (income - mean(income)) / sd(income),
+         goodHealth_z = (goodHealth - mean(goodHealth)) / sd(goodHealth),
+         age_z        = as.numeric(scale(age)))  # scale() does the same in one step (as.numeric() keeps it a simple vector)
+
+# check: the means are (almost) 0 and the sds are 1
+ess %>% summarise(mean(income_z), sd(income_z), mean(age_z), sd(age_z))
+
+# look first: before standardizing, the 3 predictors live on very different scales; after, on the same one
+# (long format for ggplot: one row per person, variable and version)
+ess_long <- ess %>%
+  select(income, goodHealth, age, income_z, goodHealth_z, age_z) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "value") %>%
+  mutate(version  = ifelse(str_detect(variable, "_z"), "standardized", "original"),
+         variable = str_remove(variable, "_z"))
+
+ggplot(ess_long, aes(x = variable, y = value)) +
+  geom_boxplot() +
+  facet_wrap(~ version, scales = "free_y") +
+  theme_minimal()
+
+# we keep the dummies (female, edu3) as they are: "0 -> 1" (e.g. male -> female) is already easy to read
+m_edu_z <- lm(lifeSat ~ income_z + goodHealth_z + age_z + female + edu3, data = ess)
+summary(m_edu_z)
+# >> income_z: change in lifeSat when income goes up by one standard deviation, holding the rest constant
+#    now we can compare income_z, goodHealth_z and age_z: the biggest (in absolute value) has the strongest effect
+# ?> was your guess right?
+
+# >> guess first: what changes between m_edu and m_edu_z: the coefficients? the t-values and p-values? the R²?
+summary(m_edu)$r.squared
+summary(m_edu_z)$r.squared
+coef(m_edu)["income"] * sd(ess$income) # the standardized coefficient is just the old one times the sd of x
+coef(m_edu_z)["income_z"]
+# >> same model, same fit and same p-values: only the unit of the predictors (and so the intercept) changes
+# ?> what does the intercept of m_edu_z mean now? (hint: what is a person with income_z = 0, age_z = 0, ...?)
+
+# a plot of the standardized coefficients with their 95% CI
+coefs_z <- data.frame(predictor = c("income", "goodHealth", "age"),
+                      estimate  = coef(m_edu_z)[c("income_z", "goodHealth_z", "age_z")],
+                      lower     = confint(m_edu_z)[c("income_z", "goodHealth_z", "age_z"), 1],
+                      upper     = confint(m_edu_z)[c("income_z", "goodHealth_z", "age_z"), 2])
+
+ggplot(coefs_z, aes(x = predictor, y = estimate)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.1) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(y = "change in lifeSat for +1 sd of the predictor") +
+  theme_minimal()
+# ?> careful: "strongest" depends on how spread out the variable is in THIS sample (its sd).
+#    Would a 1-sd change in income mean the same thing in Switzerland and in a poorer country?
+
+
+##### ------- part 4: does education matter overall? which groups differ? ------- #####
 
 # summary() tests each dummy against the reference group only.
 # anova() gives ONE test per variable: H0 = "all education groups have the same lifeSat (given the other predictors)"
@@ -161,7 +221,7 @@ ggplot(emm_edu_df, aes(x = edu3, y = emmean)) +
 # ?> which pairs are significantly different? does it match what you see on the plot?
 
 
-##### ------- part 4: a category with no order: comparing surveys ------- #####
+##### ------- part 5: a category with no order: comparing surveys ------- #####
 
 # education has an order. Some categories don't: countries, survey years, parties...
 # we stack 4 ESS surveys (2 countries, 2 rounds each), keeping the same variables in each
@@ -195,7 +255,7 @@ pairs(emm_survey, adjust = "tukey")
 # ?> is life satisfaction different between the two countries? between the two rounds within a country?
 
 
-##### ------- part 5: chi-squared test: does a distribution match what we expect? ------- #####
+##### ------- part 6: chi-squared test: does a distribution match what we expect? ------- #####
 
 # number of students showing up in class on each weekday. H0: all days are equally popular (20% each)
 observedCounts <- c(23, 16, 14, 19, 28)
@@ -217,7 +277,7 @@ chisq.test(x = observedCounts, p = uniformProbabilities)
 # the statistic adds up (observed - expected)^2 / expected over all days: big gaps -> big X-squared -> small p
 
 
-##### ------- part 6: chi-squared test: are two categorical variables related? ------- #####
+##### ------- part 7: chi-squared test: are two categorical variables related? ------- #####
 
 # did men and women vote at the same rate in the last Swiss national election?
 vote_data <- ESS9_CH %>%
@@ -243,7 +303,7 @@ vote_test$residuals # (observed - expected) / sqrt(expected): which cells are fa
 # ?> who votes more, men or women? is the difference large in percentage points? (prop.table(vote_table, 1))
 
 
-##### ------- part 7: Kendall's tau: correlation for ordinal variables ------- #####
+##### ------- part 8: Kendall's tau: correlation for ordinal variables ------- #####
 
 # "Does the political system allow people like you to have a say?" (psppipla, 1 = not at all ... 5 = a great deal)
 # "How interested are you in politics?" (polintr, 1 = very ... 4 = not at all -> we reverse it)
